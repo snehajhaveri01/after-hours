@@ -1,0 +1,45 @@
+
+# Dependencies
+node_modules/
+
+# Build outputs
+.next/
+out/
+dist/
+build/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Testing / coverage
+coverage/
+.nyc_output/
+
+# Cache
+.turbo/
+.cache/
+
+# Deployment
+.vercel/
+.netlify/
+
+# Temporary files
+*.tmp
+*.bak
+
+# Miscellaneous
+AGENTS.md

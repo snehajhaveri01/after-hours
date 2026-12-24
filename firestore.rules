@@ -1,0 +1,127 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isMember() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/allowedEmails/$(request.auth.token.email))
+        && get(/databases/$(database)/documents/allowedEmails/$(request.auth.token.email)).data.active == true;
+    }
+
+    function validSharedContent() {
+      return request.resource.data.keys().hasOnly([
+          'title',
+          'body',
+          'authorUid',
+          'authorName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.body is string
+        && request.resource.data.body.size() > 0
+        && request.resource.data.body.size() <= 10000
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() <= 80
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    function validMessage() {
+      return request.resource.data.keys().hasOnly([
+          'body',
+          'attachment',
+          'authorUid',
+          'authorName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.body is string
+        && request.resource.data.body.size() <= 4000
+        && (request.resource.data.body.size() > 0
+          || request.resource.data.keys().hasAny(['attachment']))
+        && (!('attachment' in request.resource.data)
+          || validMessageAttachment(request.resource.data.attachment))
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() <= 80
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    function validMessageAttachment(attachment) {
+      return attachment is map
+        && attachment.keys().hasOnly(['name', 'type', 'size', 'dataUrl'])
+        && attachment.keys().hasAll(['name', 'type', 'size', 'dataUrl'])
+        && attachment.name is string
+        && attachment.name.size() > 0
+        && attachment.name.size() <= 255
+        && attachment.type is string
+        && attachment.type.size() > 0
+        && attachment.type.size() <= 120
+        && attachment.size is int
+        && attachment.size > 0
+        && attachment.size <= 512000
+        && attachment.dataUrl is string
+        && attachment.dataUrl.size() <= 700000;
+    }
+
+    match /allowedEmails/{email} {
+      allow get: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == email;
+      allow list, create, update, delete: if false;
+    }
+
+    match /letters/{entryId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && validSharedContent()
+        && request.resource.data.keys().hasAll(['title'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 120;
+      allow update: if isMember()
+        && resource.data.authorUid == request.auth.uid
+        && validSharedContent()
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 120;
+      allow delete: if isMember() && resource.data.authorUid == request.auth.uid;
+    }
+
+    match /notes/{entryId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && validSharedContent()
+        && request.resource.data.keys().hasAll(['title'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 120;
+      allow update: if isMember()
+        && resource.data.authorUid == request.auth.uid
+        && validSharedContent()
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 120;
+      allow delete: if isMember() && resource.data.authorUid == request.auth.uid;
+    }
+
+    match /messages/{messageId} {
+      allow read: if isMember();
+      allow create: if isMember() && validMessage();
+      allow update: if isMember()
+        && resource.data.authorUid == request.auth.uid
+        && validMessage()
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.authorName == resource.data.authorName;
+      allow delete: if isMember() && resource.data.authorUid == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
