@@ -8,14 +8,11 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  Timestamp,
   updateDoc,
-  type DocumentData,
-  type QueryDocumentSnapshot,
+  type Unsubscribe,
 } from "firebase/firestore";
-
 import { getFirebaseClient } from "@/lib/firebase";
-
-const { db } = getFirebaseClient();
 
 export type SharedCollection = "letters" | "notes" | "messages";
 
@@ -30,11 +27,11 @@ export type SharedEntry = {
   id: string;
   title: string;
   body: string;
+  attachment?: SharedAttachment;
   authorUid: string;
   authorName: string;
   createdAt: number;
   updatedAt: number;
-  attachment?: SharedAttachment;
 };
 
 export type EntryInput = {
@@ -43,83 +40,157 @@ export type EntryInput = {
   attachment?: SharedAttachment;
 };
 
-function toSharedEntry(
-  snapshot: QueryDocumentSnapshot<DocumentData>,
-): SharedEntry {
-  const data = snapshot.data();
+/**
+ * Initialize Firebase lazily.
+ * This prevents Firebase configuration errors during Next.js prerendering.
+ */
+function getDb() {
+  return getFirebaseClient().db;
+}
 
+/**
+ * Validate an attachment retrieved from Firestore.
+ */
+function isSharedAttachment(value: unknown): value is SharedAttachment {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const attachment = value as Record<string, unknown>;
+
+  return (
+    typeof attachment.name === "string" &&
+    typeof attachment.type === "string" &&
+    typeof attachment.size === "number" &&
+    typeof attachment.dataUrl === "string"
+  );
+}
+
+/**
+ * Convert a Firestore document into a SharedEntry.
+ */
+function toSharedEntry(
+  id: string,
+  data: Record<string, unknown>,
+): SharedEntry {
   return {
-    id: snapshot.id,
+    id,
     title: typeof data.title === "string" ? data.title : "",
     body: typeof data.body === "string" ? data.body : "",
-    authorUid: data.authorUid ?? "",
-    authorName: data.authorName ?? "",
-    createdAt: data.createdAt?.toMillis?.() ?? Date.now(),
-    updatedAt: data.updatedAt?.toMillis?.() ?? Date.now(),
-    ...(data.attachment ? { attachment: data.attachment } : {}),
+    ...(isSharedAttachment(data.attachment)
+      ? { attachment: data.attachment }
+      : {}),
+    authorUid: typeof data.authorUid === "string" ? data.authorUid : "",
+    authorName:
+      typeof data.authorName === "string" ? data.authorName : "Us",
+    createdAt:
+      data.createdAt instanceof Timestamp
+        ? data.createdAt.toMillis()
+        : Date.now(),
+    updatedAt:
+      data.updatedAt instanceof Timestamp
+        ? data.updatedAt.toMillis()
+        : Date.now(),
   };
 }
 
-export async function createEntry(
-  collectionName: SharedCollection,
-  authorUid: string,
-  authorName: string,
-  input: EntryInput,
-): Promise<string> {
-  const entriesRef = collection(db, collectionName);
-
-  const docRef = await addDoc(entriesRef, {
-    title: input.title,
-    body: input.body,
-    authorUid,
-    authorName,
-    ...(input.attachment ? { attachment: input.attachment } : {}),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  return docRef.id;
-}
-
-export async function editEntry(
-  collectionName: SharedCollection,
-  entryId: string,
-  input: EntryInput,
-): Promise<void> {
-  const entryRef = doc(db, collectionName, entryId);
-
-  await updateDoc(entryRef, {
-    title: input.title,
-    body: input.body,
-    ...(input.attachment !== undefined
-      ? { attachment: input.attachment }
-      : {}),
-    updatedAt: serverTimestamp(),
-  });
-}
-
-export async function removeEntry(
-  collectionName: SharedCollection,
-  entryId: string,
-): Promise<void> {
-  await deleteDoc(doc(db, collectionName, entryId));
-}
-
+/**
+ * Subscribe to entries in a collection.
+ */
 export function watchEntries(
-  collectionName: SharedCollection,
+  name: SharedCollection,
   onEntries: (entries: SharedEntry[]) => void,
-  onError?: (error: Error) => void,
-): () => void {
-  const entriesRef = collection(db, collectionName);
-  const entriesQuery = query(entriesRef, orderBy("createdAt", "desc"));
+  onError: (error: Error) => void,
+): Unsubscribe {
+  const db = getDb();
+
+  const entriesQuery = query(
+    collection(db, name),
+    orderBy("createdAt", "asc"),
+  );
 
   return onSnapshot(
     entriesQuery,
     (snapshot) => {
-      onEntries(snapshot.docs.map(toSharedEntry));
+      const entries = snapshot.docs.map((entry) =>
+        toSharedEntry(entry.id, entry.data()),
+      );
+
+      onEntries(entries);
     },
     (error) => {
-      onError?.(error);
+      onError(error);
     },
   );
+}
+
+/**
+ * Create a new entry.
+ */
+export async function createEntry(
+  name: SharedCollection,
+  authorUid: string,
+  authorName: string,
+  input: EntryInput,
+): Promise<void> {
+  const db = getDb();
+
+  const content =
+    name === "messages"
+      ? {
+          body: input.body,
+          ...(input.attachment
+            ? { attachment: input.attachment }
+            : {}),
+        }
+      : {
+          title: input.title,
+          body: input.body,
+        };
+
+  await addDoc(collection(db, name), {
+    ...content,
+    authorUid,
+    authorName,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * Edit an existing entry.
+ */
+export async function editEntry(
+  name: SharedCollection,
+  entryId: string,
+  input: EntryInput,
+): Promise<void> {
+  const db = getDb();
+
+  const content =
+    name === "messages"
+      ? {
+          body: input.body,
+        }
+      : {
+          title: input.title,
+          body: input.body,
+        };
+
+  await updateDoc(doc(db, name, entryId), {
+    ...content,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * Delete an entry.
+ */
+export async function removeEntry(
+  name: SharedCollection,
+  entryId: string,
+): Promise<void> {
+  const db = getDb();
+
+  await deleteDoc(doc(db, name, entryId));
 }
